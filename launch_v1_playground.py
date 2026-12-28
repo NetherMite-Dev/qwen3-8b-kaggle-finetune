@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 """
-PlusUltra V1 Live Chat Playground (Gradio + Unsloth)
+PlusUltra V1 Live Chat Playground (Gradio 6.0 + Unsloth)
 Loads your trained Qwen3-8B Coding & Reasoning LoRA adapter (qwen3-8b-super-coder-lora)
-and launches a live public chat playground (Gradio share link) with streaming,
-temperature/token controls, and preset coding & reasoning prompts.
-
-Usage in a Kaggle interactive notebook (with your V1 notebook added as Input + GPU T4 + Internet ON):
-  !git clone https://github.com/NetherMite-Dev/qwen3-8b-kaggle-finetune.git
-  !python3 qwen3-8b-kaggle-finetune/launch_v1_playground.py
+and launches a live public chat playground (Gradio share link) with streaming.
 """
 
 import glob
 import os
 import subprocess
+import sys
 from threading import Thread
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ["PYTHONUNBUFFERED"] = "1"
 
 
 def ensure_deps():
@@ -24,12 +21,10 @@ def ensure_deps():
 
 
 def find_adapter_path():
-    # 1. Explicit env override
     env_path = os.environ.get("PLUSULTRA_ADAPTER_PATH")
     if env_path and os.path.exists(env_path):
         return env_path
 
-    # 2. Local /kaggle/working or attached Kaggle Input from Version 1
     candidates = [
         "/kaggle/working/qwen3-8b-super-coder-lora",
         "./qwen3-8b-super-coder-lora",
@@ -39,7 +34,6 @@ def find_adapter_path():
         if os.path.isdir(path) and os.path.exists(os.path.join(path, "adapter_config.json")):
             return path
 
-    # 3. Fallback to Hugging Face repo if uploaded
     return os.environ.get("PLUSULTRA_HF_REPO", "NetherMite/qwen3-8b-super-coder-lora")
 
 
@@ -64,15 +58,21 @@ def main():
 
     def stream_chat(message, history, system_prompt, temperature, max_tokens):
         messages = [{"role": "system", "content": system_prompt}]
-        for turn in history:
+        for turn in history or []:
             if isinstance(turn, dict):
-                messages.append({"role": turn["role"], "content": str(turn["content"])})
+                role = turn.get("role", "user")
+                content = turn.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(
+                        p.get("text", "") if isinstance(p, dict) else str(p) for p in content
+                    )
+                messages.append({"role": role, "content": str(content)})
             elif isinstance(turn, (list, tuple)) and len(turn) == 2:
                 if turn[0]:
                     messages.append({"role": "user", "content": str(turn[0])})
                 if turn[1]:
                     messages.append({"role": "assistant", "content": str(turn[1])})
-        messages.append({"role": "user", "content": message})
+        messages.append({"role": "user", "content": str(message)})
 
         inputs = tokenizer.apply_chat_template(
             messages,
@@ -98,7 +98,7 @@ def main():
             partial += chunk
             yield partial
 
-    with gr.Blocks(theme=gr.themes.Soft(primary_hue="indigo", neutral_hue="slate"), title="PlusUltra V1 Live Playground") as demo:
+    with gr.Blocks(title="PlusUltra V1 Live Playground") as demo:
         gr.Markdown(
             "# PlusUltra V1 — Live Coding & Reasoning Playground\n"
             f"Running your fine-tuned **Qwen3-8B QLoRA (`r=32`)** weights from `{adapter_path}`."
@@ -123,7 +123,17 @@ def main():
             ],
         )
 
-    demo.queue().launch(share=True, server_name="0.0.0.0", server_port=7860)
+    print(">>> Launching Gradio public share tunnel...", flush=True)
+    demo.queue().launch(
+        share=True,
+        server_name="0.0.0.0",
+        server_port=7860,
+        theme=gr.themes.Soft(primary_hue="indigo", neutral_hue="slate"),
+        ssr_mode=False,
+        inbrowser=False,
+        debug=True,
+        quiet=False,
+    )
 
 
 if __name__ == "__main__":
