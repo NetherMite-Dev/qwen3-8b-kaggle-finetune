@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-PlusUltra V1 Live Chat Playground (Gradio 6.0 + Unsloth)
-Loads your trained Qwen3-8B Coding & Reasoning LoRA adapter (qwen3-8b-super-coder-lora)
-and launches a live public chat playground (Gradio share link) with streaming.
+PlusUltra V1 Live Chat Playground (Gradio 6.0 + Unsloth + Cloudflare Quick Tunnel)
+Uses cloudflared instead of Gradio's frpc share tunnel so it never hangs on Kaggle.
 """
 
 import glob
 import os
+import re
 import subprocess
-import sys
+import time
 from threading import Thread
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
@@ -18,6 +18,13 @@ os.environ["PYTHONUNBUFFERED"] = "1"
 
 def ensure_deps():
     subprocess.run("pip install -q --upgrade unsloth unsloth_zoo gradio", shell=True, check=True)
+    if not os.path.exists("/usr/local/bin/cloudflared") and not os.path.exists("./cloudflared"):
+        print(">>> Downloading cloudflared tunnel binary...", flush=True)
+        subprocess.run(
+            "curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared && chmod +x cloudflared",
+            shell=True,
+            check=True,
+        )
 
 
 def find_adapter_path():
@@ -37,12 +44,34 @@ def find_adapter_path():
     return os.environ.get("PLUSULTRA_HF_REPO", "NetherMite/qwen3-8b-super-coder-lora")
 
 
+def start_cloudflare_tunnel(port=7860):
+    bin_path = "./cloudflared" if os.path.exists("./cloudflared") else "cloudflared"
+    proc = subprocess.Popen(
+        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    url_pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+    for line in proc.stdout:
+        m = url_pattern.search(line)
+        if m:
+            url = m.group(0)
+            print("\n" + "=" * 64, flush=True)
+            print(f"  PLUSULTRA V1 LIVE PLAYGROUND URL:  {url}", flush=True)
+            print("=" * 64 + "\n", flush=True)
+            break
+    return proc
+
+
 def main():
     ensure_deps()
 
+    # Import unsloth first as recommended
+    from unsloth import FastLanguageModel
     import gradio as gr
     from transformers import TextIteratorStreamer
-    from unsloth import FastLanguageModel
 
     adapter_path = find_adapter_path()
     print(f"\n>>> Loading PlusUltra V1 from: {adapter_path}", flush=True)
@@ -123,17 +152,24 @@ def main():
             ],
         )
 
-    print(">>> Launching Gradio public share tunnel...", flush=True)
+    print(">>> Starting local Gradio server on port 7860...", flush=True)
     demo.queue().launch(
-        share=True,
-        server_name="0.0.0.0",
+        share=False,
+        server_name="127.0.0.1",
         server_port=7860,
         theme=gr.themes.Soft(primary_hue="indigo", neutral_hue="slate"),
         ssr_mode=False,
         inbrowser=False,
-        debug=True,
-        quiet=False,
+        prevent_thread_lock=True,
+        quiet=True,
     )
+    time.sleep(2)
+    print(">>> Opening Cloudflare HTTPS tunnel (no account needed)...", flush=True)
+    proc = start_cloudflare_tunnel(7860)
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
 
 
 if __name__ == "__main__":
